@@ -131,7 +131,7 @@ jobs:
       - name: Smoke-test the packaged exe
         run: |
           rm -f selftest.txt
-          NEXUS_SELFTEST=1 NEXUS_SELFTEST_OUT="$PWD/selftest.txt" timeout 120 "dist/win-unpacked/NEXUS AI.exe" || true
+          NEXUS_SELFTEST=1 NEXUS_SELFTEST_OUT="$PWD/selftest.txt" timeout 120 "dist/win-unpacked/NEXUS AI Dev.exe" || true
           cat selftest.txt
           grep -q '"reply"' selftest.txt
       - name: Publish release
