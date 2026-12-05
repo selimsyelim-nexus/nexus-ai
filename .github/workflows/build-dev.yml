@@ -1,0 +1,144 @@
+name: build-windows-dev
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  win:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Write app
+        run: |
+          mkdir -p app
+          B=https://selimsyelim-nexus.github.io/nexus-ai
+          for f in index.html 3-apple-touch-icon.png 4-avatar.png 6-icon-512.png 8-manifest.json; do curl -fsSL -o app/$f $B/$f; done
+          cp app/6-icon-512.png icon.png
+          sed -i 's#<head>#<head><script>window.NEXUS_EDITION="dev"</script>#' app/index.html
+          grep -c NEXUS_EDITION app/index.html
+          cat > package.json <<'EOF1'
+          {
+           "name": "nexus-ai-desktop-dev",
+           "version": "1.0.0",
+           "description": "NEXUS AI Dev desktop",
+           "main": "main.js",
+           "author": "NEXUS AI",
+           "license": "UNLICENSED",
+           "build": {
+            "appId": "ai.nexus.desktop.dev",
+            "productName": "NEXUS AI Dev",
+            "directories": {
+             "output": "dist"
+            },
+            "files": [
+             "main.js",
+             "preload.js",
+             "app/**/*",
+             "icon.png"
+            ],
+            "win": {
+             "target": [
+              "nsis",
+              "zip"
+             ],
+             "icon": "icon.png",
+             "signAndEditExecutable": false
+            },
+            "nsis": {
+             "oneClick": false,
+             "allowToChangeInstallationDirectory": true,
+             "perMachine": false,
+             "artifactName": "NEXUS-AI-Dev-Setup-${version}.${ext}"
+            },
+            "artifactName": "NEXUS-AI-Dev-${version}-win.${ext}",
+            "compression": "normal"
+           }
+          }
+          EOF1
+          cat > preload.js <<'EOF2'
+          const { contextBridge } = require('electron');
+          contextBridge.exposeInMainWorld('NexusDesktop', true);
+          EOF2
+          cat > main.js <<'EOF3'
+          const { app, BrowserWindow, session, shell, Menu } = require('electron');
+          const path = require('path');
+          const WORKER = 'https://nexus-ai.selimseoly.workers.dev/*';
+          const ALLOWED_ORIGIN = 'https://selimsyelim-nexus.github.io';
+
+          if (!app.requestSingleInstanceLock()) { app.quit(); }
+          let win;
+          function create() {
+            Menu.setApplicationMenu(null);
+            const f = { urls: [WORKER] };
+            // The page is loaded from a local file, so it has no web origin. Present the same
+            // origin the hosted web app uses, and let the response through to the local page.
+            session.defaultSession.webRequest.onBeforeSendHeaders(f, (d, cb) => {
+              const h = d.requestHeaders; h['Origin'] = ALLOWED_ORIGIN; cb({ requestHeaders: h });
+            });
+            session.defaultSession.webRequest.onHeadersReceived(f, (d, cb) => {
+              const h = d.responseHeaders;
+              for (const k of Object.keys(h)) if (k.toLowerCase().startsWith('access-control-')) delete h[k];
+              h['Access-Control-Allow-Origin'] = ['*'];
+              h['Access-Control-Allow-Headers'] = ['Content-Type, X-Nexus-Client'];
+              h['Access-Control-Allow-Methods'] = ['GET, POST, OPTIONS'];
+              cb({ responseHeaders: h, statusLine: d.method === 'OPTIONS' ? 'HTTP/1.1 204 No Content' : d.statusLine });
+            });
+            win = new BrowserWindow({
+              width: 1200, height: 800, minWidth: 900, minHeight: 600,
+              backgroundColor: '#1b0b3f', title: 'NEXUS AI Dev', icon: path.join(__dirname, 'icon.png'),
+              autoHideMenuBar: true,
+              webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true }
+            });
+            win.loadFile(path.join(__dirname, 'app', 'index.html'));
+            win.webContents.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+            win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file:')) { e.preventDefault(); if (/^https?:/.test(url)) shell.openExternal(url); } });
+          }
+          app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+          app.whenReady().then(create);
+          if (process.env.NEXUS_SELFTEST) {
+            app.whenReady().then(() => setTimeout(async () => {
+              const wc = win.webContents;
+              const r = await wc.executeJavaScript(`(async()=>{
+                const o={w:innerWidth,sidebar:getComputedStyle(document.getElementById('drawer')).transform,desk:window.NexusDesktop===true,mic:getComputedStyle(document.getElementById('mic')).display};
+                if(document.getElementById('mbtn')){await new Promise(r=>setTimeout(r,2500));o.mbtn=true;o.att=!!document.getElementById('att');document.getElementById('mbtn').click();const opts=[...document.querySelectorAll('.mo:not([disabled])')];o.models=opts.length;if(opts[1]){o.picked=opts[1].innerText.split('\\n')[0];opts[1].click()}window.__nexusFiles(JSON.stringify([{name:'t.py',mime:'text/x-python',size:48,text:'def add(a,b):\\n    return a+b\\n\\nprint(add(2,\\"3\\"))\\n'}]));await new Promise(r=>setTimeout(r,500));o.chip=!!document.querySelector('.fchip')}
+                const i=document.getElementById('inp');i.value=document.getElementById('mbtn')?'What error does the attached Python file raise when run? One sentence.':'Say hi in five words';i.dispatchEvent(new Event('input',{bubbles:true}));
+                i.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+                for(let k=0;k<60;k++){await new Promise(r=>setTimeout(r,1000));const b=document.querySelectorAll('.msg.ai .b');if(b.length&&b[b.length-1].innerText.trim()&&!document.querySelector('.dots')){o.reply=b[b.length-1].innerText;break}}
+                return o})()`);
+              require('fs').writeFileSync(process.env.NEXUS_SELFTEST_OUT||'selftest.txt','SELFTEST ' + JSON.stringify(r));
+              if (process.env.NEXUS_SHOT) { const img = await wc.capturePage(); require('fs').writeFileSync(process.env.NEXUS_SHOT, img.toPNG()); }
+              app.exit(0);
+            }, 2500));
+          }
+          app.on('window-all-closed', () => app.quit());
+          EOF3
+      - name: Install
+        run: npm install --save-dev electron@33 electron-builder@25
+      - name: Self-test in Electron on Windows
+        run: |
+          NEXUS_SELFTEST=1 NEXUS_SELFTEST_OUT="$PWD/selftest.txt" NEXUS_SHOT="$PWD/shot.png" timeout 120 npx electron . || true
+          cat selftest.txt
+          grep -q '"reply"' selftest.txt
+          grep -q '"chip":true' selftest.txt
+          grep -qiE 'typeerror|unsupported operand|concatenate|str|int' selftest.txt
+      - name: Build installer and zip
+        run: npx electron-builder --win nsis zip --x64 --publish never
+      - name: Smoke-test the packaged exe
+        run: |
+          rm -f selftest.txt
+          NEXUS_SELFTEST=1 NEXUS_SELFTEST_OUT="$PWD/selftest.txt" timeout 120 "dist/win-unpacked/NEXUS AI.exe" || true
+          cat selftest.txt
+          grep -q '"reply"' selftest.txt
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mv dist/NEXUS-AI-Dev-Setup-1.0.0.exe dist/NEXUS-AI-Dev-Desktop-Setup-1.0.exe
+          mv dist/NEXUS-AI-Dev-1.0.0-win.zip dist/NEXUS-AI-Dev-Desktop-1.0-win-x64-portable.zip
+          sha256sum dist/NEXUS-AI-Dev-Desktop-* > dist/SHA256.txt
+          gh release create desktop-dev-v1.0 dist/NEXUS-AI-Dev-Desktop-Setup-1.0.exe dist/NEXUS-AI-Dev-Desktop-1.0-win-x64-portable.zip dist/SHA256.txt --repo ${{ github.repository }} --title "NEXUS AI Dev Desktop v1.0 (Windows)" --notes "Developers edition for Windows 10/11 64-bit. English UI, model picker, text and code file attach. Installer (.exe) or portable zip. Not code-signed, so SmartScreen may warn: More info, then Run anyway. Same Worker as the phone apps, no key inside. Built and smoke-tested on a real Windows runner."
